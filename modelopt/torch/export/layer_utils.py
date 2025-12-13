@@ -339,6 +339,7 @@ def is_moe(module: nn.Module) -> bool:
             "Qwen2MoeSparseMoeBlock".lower(),
             "Qwen3MoeSparseMoeBlock".lower(),
             "Qwen3NextSparseMoeBlock".lower(),
+            "Qwen3VLMoeTextSparseMoeBlock".lower(),            
         ]
     )
 
@@ -1006,7 +1007,7 @@ def get_expert_linear_names(module: nn.Module) -> list[str]:
         return ["linear_fc1", "linear_fc2"]
     elif module_match_name_list(module, ["DBRXMoeSparseMoeBlock"]):
         return ["w1_linear", "w2_linear", "v1_linear"]
-    elif module_match_name_list(module, ["GptOssMoE"]):
+    elif module_match_name_list(module, ["GptOssMoE", "Qwen3VLMoeTextSparseMoeBlock"]):
         # GPT-OSS MoE modules use gate_up_proj and down_proj
         return ["gate_up_proj", "down_proj"]
     else:

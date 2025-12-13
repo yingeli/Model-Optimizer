@@ -665,6 +665,96 @@ except ImportError:
     pass
 
 
+class _QuantQwen3VLMoeTextExperts(_QuantFunctionalMixin):
+    """Quantized wrapper for `transformers.Qwen3VLMoeTextExperts`.
+
+    Mirrors `_QuantGptOssExperts`: we quantize `gate_up_proj` / `down_proj` weights via dynamic
+    attributes so every expert matmul sees quantized weights. We also intercept `torch.bmm` /
+    `torch.Tensor.__matmul__` to quantize the activations entering `down_proj`.
+    """
+
+    @staticmethod
+    def _get_quantized_weight(quantizer, module, weight):
+        if module._enable_weight_quantization:
+            if hasattr(quantizer, "_cached_quant_val"):
+                return getattr(quantizer, "_cached_quant_val")
+            quantizer._cached_quant_val = _transposed_quantize(weight, quantizer)
+            return quantizer._cached_quant_val
+        return weight
+
+    def _setup_for_weight_quantization(self):
+        self._register_dynamic_attribute(
+            "gate_up_proj", partial(self._get_quantized_weight, self.gate_up_proj_weight_quantizer)
+        )
+        self._register_dynamic_attribute(
+            "down_proj", partial(self._get_quantized_weight, self.down_proj_weight_quantizer)
+        )
+
+    def _setup(self):
+        self.gate_up_proj_input_quantizer = TensorQuantizer()
+        self.gate_up_proj_weight_quantizer = TensorQuantizer()
+        self.down_proj_input_quantizer = TensorQuantizer()
+        self.down_proj_weight_quantizer = TensorQuantizer()
+
+        self._register_temp_attribute("_enable_weight_quantization", False)
+        self._register_temp_attribute("_down_proj_mul", False)
+        self._setup_for_weight_quantization()
+
+    @property
+    def functionals_to_replace(self):
+        def _quantized_bmm(batch1, batch2):
+            batch1 = self.down_proj_input_quantizer(batch1) if self._down_proj_mul else batch1
+            self._down_proj_mul = not self._down_proj_mul
+            return torch._bmm(batch1, batch2)
+
+        def _tensor_matmul(self_t, other):
+            self_t = self.down_proj_input_quantizer(self_t) if self._down_proj_mul else self_t
+            self._down_proj_mul = not self._down_proj_mul
+            return torch.matmul(self_t, other)
+
+        return [
+            (torch, "bmm", _quantized_bmm),
+            (torch.Tensor, "__matmul__", _tensor_matmul),
+        ]
+
+    @contextmanager
+    def quantize_weight(self):
+        self._enable_weight_quantization = True
+        try:
+            yield
+        finally:
+            for module in self.modules():
+                if isinstance(module, TensorQuantizer) and hasattr(module, "_cached_quant_val"):
+                    delattr(module, "_cached_quant_val")
+        self._enable_weight_quantization = False
+
+    def forward(self, hidden_states: torch.Tensor, routing_weights: torch.Tensor, router_indices: torch.Tensor):
+        hidden_states = self.gate_up_proj_input_quantizer(hidden_states)
+        with self.quantize_weight():
+            return super().forward(hidden_states, routing_weights, router_indices)
+
+
+try:
+    from transformers.models.qwen3_vl_moe.modeling_qwen3_vl_moe import Qwen3VLMoeTextSparseMoeBlock
+
+    if Qwen3VLMoeTextSparseMoeBlock not in QuantModuleRegistry:
+        QuantModuleRegistry.register({Qwen3VLMoeTextSparseMoeBlock: "hf.Qwen3VLMoeTextSparseMoeBlock"})(
+            _QuantSparseMoe
+        )
+except ImportError:
+    pass
+
+try:
+    from transformers.models.qwen3_vl_moe.modeling_qwen3_vl_moe import Qwen3VLMoeTextExperts
+
+    if Qwen3VLMoeTextExperts not in QuantModuleRegistry:
+        QuantModuleRegistry.register({Qwen3VLMoeTextExperts: "hf.Qwen3VLMoeTextExperts"})(
+            _QuantQwen3VLMoeTextExperts
+        )
+except ImportError:
+    pass
+
+
 def register_dbrx_moe_on_the_fly(model):
     """Register DBRX MoE modules as QUANT_MODULE.
 

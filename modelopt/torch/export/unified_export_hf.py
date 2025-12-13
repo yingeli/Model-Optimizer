@@ -331,7 +331,7 @@ def _export_quantized_weight(
     # Check if this is a BMM-style expert weight that needs transposition
     is_bmm_expert_weight = weight.dim() == 3 and any(
         expert_type in type(sub_module).__name__
-        for expert_type in ["Llama4TextExperts", "GptOssExperts"]
+        for expert_type in ["Llama4TextExperts", "GptOssExperts", "Qwen3VLMoeTextExperts"]
     )
 
     if quantization_format in [QUANTIZATION_NVFP4, QUANTIZATION_NVFP4_AWQ]:
@@ -445,6 +445,18 @@ def _export_hf_checkpoint(
                                     modules=[linear_module],
                                     quantizer_attrs=["input_quantizer"],
                                 )
+                elif "Qwen3VLMoeTextExperts" in type(sub_module.experts).__name__:
+                    # Handle Qwen3VLMoe experts specifically
+                    # Qwen3VLMoe experts use gate_up_proj and down_proj
+                    qwen3_vl_moe_linear_names = ["gate_up_proj", "down_proj"]
+                    for linear_name in qwen3_vl_moe_linear_names:
+                        if hasattr(sub_module.experts, linear_name):
+                            linear_module = getattr(sub_module.experts, linear_name)
+                            if hasattr(linear_module, "input_quantizer"):
+                                set_expert_quantizer_amax(
+                                    modules=[linear_module],
+                                    quantizer_attrs=["input_quantizer"],
+                                )
                 elif isinstance(sub_module.experts, collections.abc.Iterable):
                     # For other MoE models (like Mixtral) with iterable experts
                     try:
@@ -523,6 +535,7 @@ def _export_hf_checkpoint(
             elif (
                 "Llama4TextExperts" in type(sub_module).__name__
                 or "GptOssExperts" in type(sub_module).__name__
+                or "Qwen3VLMoeTextExperts" in type(sub_module).__name__
             ):
                 # TODO: consolidate uncalibrated experts handling logic
                 # Handle weight quantizers amax values using smart fallback logic
